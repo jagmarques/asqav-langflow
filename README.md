@@ -1,14 +1,14 @@
 # asqav-langflow
 
-A Langflow component that requests Asqav signing for configured action data and returns selected response fields as `Data`. It runs when Langflow evaluates its **Receipt** output. It does not execute or gate another tool, or establish that the described action happened.
+A Langflow component that requests Asqav signing for configured action data and returns selected response fields as `Data`. It runs when Langflow evaluates its **Receipt** output. It does not execute or verify the described action; it releases a receipt only when the receipt policy decision is `permit`.
 
 The component is maintained by Asqav and requires an Asqav API key. Signing takes place on the Asqav server. The component does not independently verify a returned receipt.
 
 ## Request and error behavior
 
-After local input checks pass, the signing method initializes the SDK and requests a new agent with the configured name. It uses that agent to request a signature for the action type and context. Each signing-method call requests its own agent. Langflow can reuse a cached output, so reading the output again does not always make another request.
+After local input checks pass, the signing method initializes the SDK and requests an agent with the configured name, or reuses the bounded cached agent for the same hashed API key and agent name. It uses that agent to request a signature for the action type and context. Langflow can reuse a cached output, so reading the output again does not always make another request.
 
-A successful request returns a `Data` object with `signature_id`, `action_id`, `verification_url`, `timestamp`, and `algorithm`. These are fields from the SDK response, not the complete signing envelope. A successful response's policy decision is not an admission check in this component.
+A permitted request returns a `Data` object with `signature_id`, `action_id`, `verification_url`, `timestamp`, `algorithm`, and `policy_decision`. These are fields from the SDK response, not the complete signing envelope. A receipt whose policy decision is not `permit` is blocked: the result carries an `error`, the `policy_decision`, and the `signature_id` for audit, and downstream nodes must not act on it.
 
 Missing required inputs, invalid context, and SDK errors return `Data` with an `error` key and set the component status. Those errors do not raise from the signing method. Downstream components must inspect the result and decide how to proceed. A failed request does not guarantee a receipt or forensic record.
 

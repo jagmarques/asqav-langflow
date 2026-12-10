@@ -122,7 +122,10 @@ async def test_actual_dispatch_serializes_configured_context(
     results, _ = await instance.run()
     result = results["receipt"]
     assert isinstance(result, Data)
-    assert result.data == {key: value for key, value in RESPONSE.items() if key != "signature"}
+    assert result.data == {
+        **{key: value for key, value in RESPONSE.items() if key != "signature"},
+        "policy_decision": "permit",
+    }
     assert len(calls) == 2
     assert calls[0][1] == {"name": "test-agent", "algorithm": "ml-dsa-65", "capabilities": []}
     body = calls[1][1]
@@ -152,8 +155,10 @@ async def test_output_cache_and_fresh_method_execution(component_class, api):
     assert len(calls) == 2
     instance.reset_all_output_values()
     await instance.run()
-    assert len(calls) == 4
-    assert calls[0][1]["name"] == calls[2][1]["name"] == "langflow"
+    # Fresh execution re-signs but reuses the cached agent for this key/name.
+    assert len(calls) == 3
+    assert calls[0][1]["name"] == "langflow"
+    assert calls[2][0].endswith("/sign")
 
 
 @pytest.mark.asyncio
@@ -169,12 +174,15 @@ async def test_http_refusal_is_error_data(component_class, api, stage):
 
 
 @pytest.mark.asyncio
-async def test_successful_policy_deny_is_not_a_local_gate(component_class, api):
+async def test_policy_deny_blocks_receipt(component_class, api):
     _, settings = api
     settings["decision"] = "deny"
     results, _ = await component(component_class).run()
-    assert results["receipt"].data["signature_id"] == "sig_fixture"
-    assert "error" not in results["receipt"].data
+    data = results["receipt"].data
+    assert "blocked" in data["error"]
+    assert data["policy_decision"] == "deny"
+    assert data["signature_id"] == "sig_fixture"
+    assert "action_id" not in data
 
 
 @pytest.mark.asyncio

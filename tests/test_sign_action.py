@@ -14,12 +14,16 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import asqav_langflow.sign_action as sign_action
 from asqav_langflow.sign_action import AsqavSignActionComponent
 
 
 @pytest.fixture
 def mock_asqav(monkeypatch: pytest.MonkeyPatch):
     """Install a fake `asqav` module with init / Agent.create / sign."""
+    if hasattr(sign_action, "_AGENT_CACHE"):
+        sign_action._AGENT_CACHE.clear()
+        sign_action._ACTIVE_KEY_HASH = None
     sign_mock = MagicMock(
         return_value=MagicMock(
             signature_id="sig_test_12345",
@@ -27,6 +31,7 @@ def mock_asqav(monkeypatch: pytest.MonkeyPatch):
             verification_url="https://asqav.com/verify/sig_test_12345",
             timestamp=1748476800.0,
             algorithm="ml-dsa-65",
+            policy_decision="permit",
         )
     )
     agent = MagicMock()
@@ -80,6 +85,7 @@ def test_signs_and_returns_receipt_fields(mock_asqav):
     assert result.data["verification_url"] == "https://asqav.com/verify/sig_test_12345"
     assert result.data["timestamp"] == 1748476800.0
     assert result.data["algorithm"] == "ml-dsa-65"
+    assert result.data["policy_decision"] == "permit"
     assert comp.status == "Signed: sig_test_12345"
 
 
@@ -137,6 +143,73 @@ def test_sdk_failure_is_reported_not_raised(mock_asqav):
     result = comp.build_receipt()
     assert "Asqav Sign Action failed" in result.data["error"]
     assert "network down" in result.data["error"]
+
+
+def _receipt(**overrides):
+    fields = {
+        "signature_id": "sig_test_12345",
+        "action_id": "act_test_67890",
+        "verification_url": "https://asqav.com/verify/sig_test_12345",
+        "timestamp": 1748476800.0,
+        "algorithm": "ml-dsa-65",
+        "policy_decision": "permit",
+    }
+    fields.update(overrides)
+    return MagicMock(**fields)
+
+
+def test_deny_receipt_blocks_action(mock_asqav):
+    mock_asqav.sign.return_value = _receipt(policy_decision="deny")
+    comp = _make(api_key="sk_live_xxx", action_type="api:call")
+    result = comp.build_receipt()
+    assert "blocked" in result.data["error"]
+    assert "deny" in result.data["error"]
+    assert result.data["policy_decision"] == "deny"
+    assert result.data["signature_id"] == "sig_test_12345"
+    assert "action_id" not in result.data
+
+
+def test_missing_policy_decision_blocks_action(mock_asqav):
+    mock_asqav.sign.return_value = _receipt(policy_decision="")
+    comp = _make(api_key="sk_live_xxx", action_type="api:call")
+    result = comp.build_receipt()
+    assert "blocked" in result.data["error"]
+    assert "action_id" not in result.data
+
+
+def test_camelcase_policy_decision_permit_passes(mock_asqav):
+    receipt = _receipt(policy_decision=None, policyDecision="Permit")
+    mock_asqav.sign.return_value = receipt
+    comp = _make(api_key="sk_live_xxx", action_type="api:call")
+    result = comp.build_receipt()
+    assert "error" not in result.data
+    assert result.data["policy_decision"] == "permit"
+
+
+def test_different_key_does_not_reuse_cached_agent(mock_asqav):
+    _make(api_key="sk_live_aaa", action_type="api:call").build_receipt()
+    _make(api_key="sk_live_bbb", action_type="api:call").build_receipt()
+    assert mock_asqav.create.call_count == 2
+    assert [c.kwargs["api_key"] for c in mock_asqav.init.call_args_list] == [
+        "sk_live_aaa",
+        "sk_live_bbb",
+    ]
+    # First key again: cached agent reused, but SDK re-initialised for it.
+    _make(api_key="sk_live_aaa", action_type="api:call").build_receipt()
+    assert mock_asqav.create.call_count == 2
+    assert mock_asqav.sign.call_count == 3
+    assert mock_asqav.init.call_args_list[-1].kwargs["api_key"] == "sk_live_aaa"
+    assert all("sk_live" not in str(k) for k in sign_action._AGENT_CACHE)
+
+
+def test_agent_cache_is_bounded(mock_asqav, monkeypatch):
+    monkeypatch.setattr(sign_action, "_AGENT_CACHE_MAX", 2)
+    for name in ("agent-a", "agent-b", "agent-c"):
+        _make(api_key="sk_live_xxx", agent_name=name, action_type="api:call").build_receipt()
+    assert len(sign_action._AGENT_CACHE) == 2
+    # Least-recently-used entry was evicted, so it is created again.
+    _make(api_key="sk_live_xxx", agent_name="agent-a", action_type="api:call").build_receipt()
+    assert mock_asqav.create.call_count == 4
 
 
 def test_component_metadata():
