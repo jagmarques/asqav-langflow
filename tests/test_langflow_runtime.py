@@ -33,7 +33,15 @@ def api(monkeypatch):
     calls = []
     settings = {"status": 200, "stage": "sign", "decision": "permit"}
     monkeypatch.delenv("ASQAV_MODE", raising=False)
-    monkeypatch.setattr(sdk, "_api_base", "https://api.asqav.com/api/v1")
+    monkeypatch.delenv("ASQAV_API_URL", raising=False)
+    monkeypatch.delenv("ASQAV_API_BASE", raising=False)
+    # asqav 0.10.15 keeps transport state on asqav.client._transport, not on
+    # the asqav.client module. Pin the explicit base too: init(), called by
+    # the component, recomputes _api_base from _explicit_api_base.
+    transport = getattr(sdk, "_transport", sdk)
+    monkeypatch.setattr(transport, "_api_base", "https://api.asqav.com/api/v1")
+    if hasattr(transport, "_explicit_api_base"):
+        monkeypatch.setattr(transport, "_explicit_api_base", "https://api.asqav.com/api/v1")
 
     def blocked(*args, **kwargs):
         raise AssertionError("Network forbidden in Langflow integration tests")
@@ -72,8 +80,9 @@ def api(monkeypatch):
 
     monkeypatch.setattr(httpx.Client, "send", send)
     yield calls, settings
-    if sdk._client is not None:
-        sdk._client.close()
+    client = getattr(transport, "_client", None)
+    if client is not None:
+        client.close()
 
 
 @pytest.fixture
